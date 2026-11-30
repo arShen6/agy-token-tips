@@ -1,19 +1,22 @@
-# agy-token-tips v0.3.3
+# agy-token-tips v0.3.4
 
-## Native macOS Obsidian HUD (`TokenLensHUD.app`) — System Proxy Inheritance & No-Browser OAuth Guard
+## Native macOS Obsidian HUD (`TokenLensHUD.app`) — Multi-Space, App Update & Window-Anchor Reliability Fix
 
 A standalone native Swift macOS app for Antigravity Desktop — **no custom launcher, no background daemon, no CDP injection, and no Antigravity restart required**.
 
-**[Download `TokenLensHUD-macos-arm64.zip`](https://github.com/arShen6/agy-token-tips/releases/download/v0.3.3/TokenLensHUD-macos-arm64.zip)** (macOS 14+ Apple Silicon, ~450 KB)
+**[Download `TokenLensHUD-macos-arm64.zip`](https://github.com/arShen6/agy-token-tips/releases/download/v0.3.4/TokenLensHUD-macos-arm64.zip)** (macOS 14+ Apple Silicon, ~456 KB)
 
-### What's Fixed in v0.3.3
-- **Automatic macOS System Proxy Inheritance (`QuotaService.swift`)**: GUI apps launched via Finder, Spotlight, or Login Items (`launchd`) do not inherit shell `HTTP_PROXY` / `HTTPS_PROXY` variables, causing `agy /usage` silent OAuth token refresh to time out behind Clash/Surge/VPN system proxies. `QuotaService` now reads macOS's live system proxy dynamically via `CFNetworkCopySystemProxySettings()` and injects `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` into the `agy` child environment (avoiding mixed-port `socks5://` conflicts).
-- **Zero Background Browser Hijacking (`QuotaService.swift`)**: Passes non-interactive headless hints (`BROWSER=/usr/bin/false`, `SSH_CONNECTION`) and immediately aborts & surfaces a calm "not signed in" state if `agy` ever emits an interactive OAuth URL — preventing background quota polling from unexpectedly popping open browser login tabs or causing Google `400` callback errors on timeout.
+### What's Fixed in v0.3.4
+- **Fixes HUD Disappearing After Antigravity Auto-Updates or Desktop Space Switches (`main.swift`)**:
+  - Fixed CoreGraphics `kCGWindowIsOnscreen` check (`== true` instead of `!= false`, because macOS omits the key as `nil` for off-screen/other-Space windows).
+  - Subscribed to `NSWorkspace.activeSpaceDidChangeNotification` with a post-animation re-anchor so switching macOS Spaces always re-attaches cleanly.
+  - Eliminated the hidden-window deadlock when Antigravity relaunches/updates (`isAntigravityFrontmost == true` before its first Electron window finishes painting): the HUD now keeps its calm `1.5s` window watcher alive until the main window appears, while still dropping to `0 Hz` when switching to other apps.
+  - Rejects off-display mid-Space-swipe ghost rects (e.g. `X = -1534`) and selects the **largest** visible Antigravity window so auxiliary popups (`500×500`) never steal or misplace the pill.
 
-### Previous Highlights (v0.3.2)
-- Zero-allocation streaming Protobuf decoder (`18–19 MB` physical footprint, `0 B` `MALLOC_LARGE`).
-- Incremental SQLite reader with WAL-checkpoint fallback, tail in-place UPDATE tracking, and O(1) CoreGraphics window tracking.
-- `posix_spawn` process-group isolation with zero FD/grandchild leaks and automatic Low Power Mode skip.
+### Previous Highlights (v0.3.3 / v0.3.2)
+- Dynamic macOS System Proxy inheritance via `CFNetworkCopySystemProxySettings()` + zero background OAuth browser popups.
+- Zero-allocation streaming Protobuf decoder (`18–19 MB` physical footprint, `0.13%` avg CPU measured across 92 hours continuous uptime).
+- Incremental SQLite reader + `posix_spawn` process-group isolation with zero FD/grandchild leaks.
 
 ### First-Launch Note (Unsigned macOS Build)
 Right-click `TokenLensHUD.app` → **Open**, or run `xattr -cr /Applications/TokenLensHUD.app && open /Applications/TokenLensHUD.app`. Legacy Windows/Linux/macOS v0.2.5 packages remain archived in the `v0.2.5` release.

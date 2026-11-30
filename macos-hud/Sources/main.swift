@@ -191,6 +191,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
+            selector: #selector(activeSpaceChanged),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
             selector: #selector(systemDidWake),
             name: NSWorkspace.didWakeNotification,
             object: nil
@@ -224,28 +230,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// O(1) single-window lookup when `trackedAgyWindowID` is cached; falls back to PID-matched
-    /// window scan only when window ID is unknown or disappeared. Eliminates 4Hz full-machine scans!
+    /// window scan only when window ID is unknown or disappeared. Rejects off-Space / mid-swipe
+    /// ghost coordinates and picks the largest on-screen main window (ignoring small helper windows).
     private func findAntigravityWindowRect() -> NSRect? {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? vm.geometry.screenFrame.height
+        let screens = NSScreen.screens
+        let primaryHeight = screens.first?.frame.height ?? vm.geometry.screenFrame.height
 
         func parseBounds(_ info: [String: Any]) -> NSRect? {
             guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                   cgRect.width >= 360, cgRect.height >= 240 else { return nil }
             let appKitY = primaryHeight - (cgRect.origin.y + cgRect.size.height)
-            return NSRect(x: cgRect.origin.x, y: appKitY, width: cgRect.size.width, height: cgRect.size.height)
+            let rect = NSRect(x: cgRect.origin.x, y: appKitY, width: cgRect.size.width, height: cgRect.size.height)
+            // Reject windows outside all active displays (e.g. mid-Space-swipe ghost at X = -1534)
+            let visibleOnActiveDisplay = screens.contains { scr in
+                let inter = scr.frame.intersection(rect)
+                return !inter.isNull && inter.width >= 120 && inter.height >= 120
+            }
+            return visibleOnActiveDisplay ? rect : nil
         }
 
         // Fast path: O(1) WindowServer query for the exact cached CGWindowID
+        // NOTE: CoreGraphics omits kCGWindowIsOnscreen (nil) for off-screen windows — must check `== true`!
         if let wid = trackedAgyWindowID,
            let single = CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]],
            let info = single.first,
-           (info[kCGWindowIsOnscreen as String] as? Bool) != false,
+           (info[kCGWindowIsOnscreen as String] as? Bool) == true,
            let rect = parseBounds(info) {
             return rect
         }
 
-        // Fallback: full on-screen list matched by integer PID first, owner string second
+        // Fallback: full on-screen list matched by integer PID first, owner string second;
+        // choose the largest visible window so helper popups (e.g. 500x500) never steal the HUD.
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             trackedAgyWindowID = nil
             return nil
@@ -258,6 +274,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             trackedAgyPID = front?.processIdentifier
         }
 
+        var bestRect: NSRect? = nil
+        var bestWID: CGWindowID? = nil
+        var bestArea: CGFloat = 0
+
         for info in list {
             let layer = (info[kCGWindowLayer as String] as? Int) ?? -1
             guard layer == 0 else { continue }
@@ -269,14 +289,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 trackedAgyPID = pid
             }
             if let rect = parseBounds(info) {
-                if let num = info[kCGWindowNumber as String] as? UInt32 {
-                    trackedAgyWindowID = CGWindowID(num)
+                let area = rect.width * rect.height
+                if area > bestArea {
+                    bestArea = area
+                    bestRect = rect
+                    if let num = info[kCGWindowNumber as String] as? UInt32 {
+                        bestWID = CGWindowID(num)
+                    }
                 }
-                return rect
             }
         }
-        trackedAgyWindowID = nil
-        return nil
+        trackedAgyWindowID = bestWID
+        return bestRect
     }
 
     private func startAgyWindowTracking(fast: Bool = false) {
@@ -877,6 +901,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         syncPanelFrame(animated: false)
     }
 
+    @objc private func activeSpaceChanged() {
+        trackedAgyWindowID = nil
+        applyAgyFrontState()
+        // Re-check right after macOS Desktop Space transition animation settles (~0.35s)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            self.trackedAgyWindowID = nil
+            self.applyAgyFrontState()
+        }
+    }
+
     @objc private func activeAppChanged() {
         trackedAgyWindowID = nil
         let front = NSWorkspace.shared.frontmostApplication
@@ -942,8 +977,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     stopAgyWindowTracking()
                 }
             } else {
-                stopAgyWindowTracking()
+                // Antigravity IS frontmost, but its window isn't on-screen yet (e.g. just updated/restarted
+                // or mid-Space transition). Pause SQLite polling, but keep calm 1.5s window watcher alive
+                // so the HUD reappears automatically the moment Antigravity's main window maps!
                 vm.pausePolling()
+                if vm.placement == .bottomRight {
+                    startAgyWindowTracking(fast: false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                        self?.trackAntigravityWindowTick()
+                    }
+                } else {
+                    stopAgyWindowTracking()
+                }
             }
         } else {
             setPanelVisible(false)
